@@ -2,7 +2,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MESSAGE = f"Hello from Fleet v8 ({os.getenv('FLEET_ENV', 'Local')})"
+MESSAGE = f"Hello from Fleet v9 ({os.getenv('FLEET_ENV', 'Local')})"
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
