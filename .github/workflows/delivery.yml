@@ -2,6 +2,10 @@ name: Fleet Helm delivery
 on:
   push:
     branches: [main]
+    paths:
+      - 'app/**'
+      - 'deploy/values-*.yaml'
+      - '.github/workflows/delivery.yml'
   pull_request:
     branches: [main]
   workflow_dispatch:

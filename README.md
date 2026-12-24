@@ -1,119 +1,58 @@
-# Fleet API · OpenShift delivery lab
+# Fleet API · OpenShift Helm lab
 
-Practise onboarding and releasing a single application in a Red Hat Developer Sandbox project. The app returns a greeting and the Git commit it was built from. No external model or database is required. Use disposable demo code only. The example repository, image and HTTPS endpoint will be public.
+Fleet runs in two existing Helm releases in the Red Hat Developer Sandbox project `jono-blood-dev`. The [v8 delivery run](https://github.com/jonoblood-au/openshift-lab/actions/runs/51519628480) promoted one image through DEV and simulated PROD. Both releases moved from Fleet v7 at Helm revision 1 to v8 at revision 2.
 
-## 1. Start a sandbox
+| GitHub environment | Helm release and Route | Values | Service account |
+|---|---|---|---|
+| dev | fleet-api | [DEV](deploy/values-dev.yaml) | fleet-deployer |
+| prod | fleet-api-prod | [PROD](deploy/values-prod.yaml) | fleet-deployer-prod |
 
-Sign in at https://developers.redhat.com/developer-sandbox and launch Red Hat OpenShift. Choose your assigned development project. Click the >_ terminal icon and start a terminal in that project. Alternatively install oc from the console's Help → Command line tools, then use your profile → Copy login command → Display token and run the supplied login command privately. Never put this login command in GitHub.
+## What triggers delivery?
 
-Run the following in your OpenShift terminal. Check the server and project before making changes. If the terminal started in a tools project use oc project YOUR-ASSIGNED-PROJECT first.
+[The caller](.github/workflows/delivery.yml) pins [platform workflow v2.0.0](https://github.com/jonoblood-au/platform-workflows/blob/9ebfa916413b07fe1fe3381165b37aed382f2a8a/.github/workflows/helm-delivery.yml). The platform owns the chart, build, rollout and verification steps. Fleet supplies the application and environment values.
 
-    oc whoami
-    oc whoami --show-server
-    oc project -q
-    oc auth can-i create deployments.apps
-    oc auth can-i create routes.route.openshift.io
-    oc get deployment,service,route
+| Event | Result |
+|---|---|
+| Pull request targeting main | Compile Python, lint and render both environments. No publication. |
+| Push to main touching `app/**`, `deploy/values-*.yaml` or `.github/workflows/delivery.yml` | Validate, build and smoke-test once, publish to GHCR, upgrade DEV and wait for PROD approval. |
+| Push changing only documentation, archived files or RBAC | No delivery. RBAC changes require separate provisioning. |
+| Manual dispatch on main | Starts the full release sequence even without a matching path change. |
 
-Use an unused fleet-api name. This demo assumes your project does not already have one. Sandbox workloads may need restarting after 12 hours. Save changes in Git before the 30-day trial ends.
+Review the commit and DEV result before approving **prod** in GitHub Actions. PROD receives the same digest. A documentation commit may move the tip of main ahead of the Git revision reported by the running app.
 
-## 2. Publish the sample
+## Inspect the lab in Fish
 
-On your computer extract the zip and enter openshift-lab. Use a personal GitHub account with GitHub CLI and Git installed. Pick a new repo name if needed. Include the hidden .github directory.
+Use a private OpenShift login. Check the project and server before running commands. Select ConfigMap storage in each new shell so Helm can find the release history.
 
-    gh auth login
-    git init -b main
-    git add .
-    git commit -m "Start Fleet API lab"
-    gh repo create openshift-lab --public --source=. --remote=origin --push
+```fish
+oc whoami
+oc whoami --show-server
+oc project -q
+set -gx HELM_DRIVER configmap
+set ns jono-blood-dev
+helm list -n $ns
+for app in fleet-api fleet-api-prod
+    helm history $app -n $ns
+    helm get values $app -n $ns -o json | jq -r .image.digest
+    oc rollout status deployment/$app -n $ns --timeout=60s
+    set host (oc get route/$app -n $ns -o jsonpath='{.spec.host}')
+    curl -fsS --max-time 10 "https://$host/healthz" | jq .
+    curl -fsS --max-time 10 "https://$host/" | jq .
+end
+```
 
-Alternatively make an empty public repository at https://github.com/new and use git remote add origin https://github.com/YOUR-USER/openshift-lab.git followed by git push -u origin main after the commit.
+Expect a healthy response, the correct `(Dev)` or `(Prod)` suffix and the Git SHA of the deployed build. During promotion the two releases can legitimately differ.
 
-Open Actions → Fleet delivery → latest run. Test and publish should pass. Deploy is skipped by design. Copy the complete ghcr.io/...@sha256:... reference from the run summary. The workflow uses GitHub's built-in token. No personal access token is needed.
+## Credentials and permissions
 
-Open your GitHub profile → Packages → openshift-lab → Package settings → Danger Zone → Change visibility → Public. Confirm only for this disposable image. Repository visibility and package visibility are separate. Making a package public can be irreversible. A private package needs separate registry credentials, outside this lab.
+Each GitHub environment owns its own short-lived `OCP_TOKEN` secret and four variables, `OCP_SERVER`, `OCP_NAMESPACE`, `OCP_DEPLOYMENT` and `OCP_URL`. Keep the required reviewer and main branch restriction on prod. Never commit tokens or put credentials in Helm values.
 
-## 3. Onboard the app once
+- [DEV bootstrap](platform/access.yaml) and [PROD bootstrap](platform/access-prod.yaml) define service accounts and named Deployment permissions. The namespace placeholder is for initial provisioning.
+- [DEV Helm permissions](platform/helm-access-dev.yaml) and [PROD Helm permissions](platform/helm-access-prod.yaml) cover the named Service, Route and release records. Review access before revision 6. Rollbacks also consume revisions.
+- Both identities can list and create ConfigMaps throughout the shared namespace. Each can see the other release's data and create future record names. Use separate namespaces for isolation.
 
-In the OpenShift terminal, clone your published repo, changing YOUR-USER. If you are using oc locally, use the original project directory instead. If the web terminal lacks git, use local oc.
+## Recovery and historical files
 
-    git clone https://github.com/YOUR-USER/openshift-lab.git
-    cd openshift-lab
-    NS=$(oc project -q)
-    echo "$NS"
-    read -r -p 'Paste image including @sha256 digest: ' IMAGE
-    sed "s|IMAGE_PLACEHOLDER|$IMAGE|" platform/app.yaml | oc apply -n "$NS" -f -
-    oc rollout status deployment/fleet-api --timeout=180s
-    URL="https://$(oc get route fleet-api -o jsonpath='{.spec.host}')"
-    echo "$URL"
-    curl -fsS "$URL/"
+Use Helm history to investigate a failed release. Check the target revision and digest before a controlled rollback. Keep PROD changes behind reviewer approval. Direct image patches or `oc rollout undo` leave Helm history out of sync.
 
-Expect Hello from Fleet v1 and your commit SHA. The app runs with an arbitrary non-root UID and uses port 8080. The route terminates TLS and redirects plain HTTP. No authentication is configured. The image is deployed by digest. Do not reapply this first manifest on every release as it resets the image.
-
-## 4. Allow automated delivery
-
-In the same terminal, check available permissions. If denied, skip to manual delivery below. Do not grant admin or use your personal session token in Actions.
-
-    oc auth can-i create serviceaccounts
-    oc auth can-i create roles.rbac.authorization.k8s.io
-    oc auth can-i create rolebindings.rbac.authorization.k8s.io
-    oc auth can-i create serviceaccounts --subresource=token
-    NS=$(oc project -q)
-    sed "s/NAMESPACE_PLACEHOLDER/$NS/" platform/access.yaml | oc apply -n "$NS" -f -
-    oc whoami --show-server
-    oc project -q
-    oc create token fleet-deployer --duration=2h
-
-Confirm there were no errors. In GitHub → repository Settings → Secrets and variables → Actions create the following repository settings. Do not use environment-level settings for this example.
-
-| Type | Name | Value |
-|---|---|---|
-| Secret | OCP_TOKEN | Last command's token only |
-| Variable | OCP_SERVER | HTTPS server URL, including port |
-| Variable | OCP_NAMESPACE | Assigned project name |
-
-The cluster decides the actual token lifetime. Regenerate a token for each lab session and update the secret. Keep it private. The service account can get and patch the named Deployment only. Patch can change any part of its pod template, so keep this an isolated lab. Restrict who can merge to main, review workflow changes, and use no sensitive data. A production design needs stronger policy and identity controls.
-
-## 5. Release, verify and undo
-
-On your computer change Hello from Fleet v1 to Hello from Fleet v2 in app/server.py. Commit and push to main. Alternatively use GitHub's file editor. Pull requests only syntax-check the Python source. On main the workflow also builds the image, checks both endpoints as an arbitrary UID, publishes the image and, if configured, deploys it with kubectl. The runner checks Deployment status for up to about three minutes.
-
-    git add app/server.py
-    git commit -m "Release Fleet v2"
-    git push
-
-Each automated release records the commit subject and seven-character SHA in rollout history, for example `Release Fleet v2 - 10796b7`. In the OpenShift terminal check the release and exercise rollback after the new rollout finishes.
-
-    oc rollout history deployment/fleet-api
-    oc get pods -l app=fleet-api
-    curl -fsS "https://$(oc get route fleet-api -o jsonpath='{.spec.host}')/"
-    oc rollout undo deployment/fleet-api
-    oc rollout status deployment/fleet-api --timeout=180s
-    oc annotate deployment/fleet-api kubernetes.io/change-cause="Rollback to Fleet v1" --overwrite
-    oc rollout history deployment/fleet-api
-    curl -fsS "https://$(oc get route fleet-api -o jsonpath='{.spec.host}')/"
-
-Expect v2 then v1. Undo changes live state only. Revert the source change in Git to keep v1 on the next release. For a promotion exercise, redeploy an existing digest without rebuilding.
-
-## Manual delivery if access is restricted
-
-Leave the two variables unset or remove them to skip the deploy job. Use the digest in each successful publish summary to run these commands in the OpenShift terminal. This demonstrates CI with a manual release step.
-
-    read -r -p 'Paste the new image digest reference: ' IMAGE
-    oc set image deployment/fleet-api api="$IMAGE"
-    oc rollout status deployment/fleet-api --timeout=180s
-
-## Troubleshooting and retirement
-
-- ImagePullBackOff often means the package is still private or the digest was copied incorrectly. Check oc describe pods -l app=fleet-api and oc get events --sort-by=.lastTimestamp.
-- Unauthorized usually means an expired token. Forbidden indicates permissions or a namespace mismatch. A timeout can mean the API is unreachable from the runner. Use manual delivery if access is blocked.
-- After sandbox idle shutdown try oc scale deployment/fleet-api --replicas=1. If the project has expired, bootstrap a fresh project.
-- This project simulates one product team. Separate apps in the same namespace do not establish a secure multi-tenant boundary.
-
-Remove the GitHub secret and variables, then remove only these lab objects in the original project.
-
-    oc project
-    oc delete rolebinding/fleet-release role/fleet-release serviceaccount/fleet-deployer --ignore-not-found
-    oc delete route/fleet-api service/fleet-api deployment/fleet-api --ignore-not-found
-
-The GitHub repo and package remain until you remove them separately.
+[Pre-Helm manifests](archive/pre-helm/) are historical examples only. Do not apply them to the managed resources. The [one-time adoption run](https://github.com/jonoblood-au/openshift-lab/actions/runs/51519120493) is complete. Its [workflow and script](https://github.com/jonoblood-au/openshift-lab/tree/e4f2a9c2862812d8d291973484ce51e5f761771b) remain in Git history. A fresh sandbox needs a separately provisioned release before the upgrade workflow can run. Uninstalling an adopted release can delete the application.
