@@ -2,7 +2,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-MESSAGE = "Hello from Fleet v3"
+MESSAGE = "Hello from Fleet v4"
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
