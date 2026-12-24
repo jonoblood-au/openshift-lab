@@ -1,0 +1,5 @@
+image:
+  repository: ghcr.io/jonoblood-au/openshift-lab
+env:
+  - name: FLEET_ENV
+    value: "Prod"

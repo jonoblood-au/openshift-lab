@@ -1,0 +1,50 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fleet-helm-release-prod
+  namespace: jono-blood-dev
+rules:
+
+  # Manage the existing PROD Service
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["fleet-api-prod"]
+    verbs: ["get", "patch"]
+
+  # Manage the existing PROD OpenShift Route
+  - apiGroups: ["route.openshift.io"]
+    resources: ["routes"]
+    resourceNames: ["fleet-api-prod"]
+    verbs: ["get", "patch"]
+
+  # Lab only: release discovery and creation span the shared namespace.
+  # Never store credentials in chart values or ConfigMaps.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list", "create"]
+
+  # Revisit before revision 6. No cross-environment updates or deletes.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames:
+      - sh.helm.release.v1.fleet-api-prod.v1
+      - sh.helm.release.v1.fleet-api-prod.v2
+      - sh.helm.release.v1.fleet-api-prod.v3
+      - sh.helm.release.v1.fleet-api-prod.v4
+      - sh.helm.release.v1.fleet-api-prod.v5
+    verbs: ["get", "update"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fleet-helm-release-prod
+  namespace: jono-blood-dev
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fleet-helm-release-prod
+subjects:
+  - kind: ServiceAccount
+    name: fleet-deployer-prod
+    namespace: jono-blood-dev

@@ -1,10 +1,9 @@
-name: Fleet delivery
+name: Fleet validation during Helm migration
+# The v1 workflow publishes only on main. Keep it PR-only until the
+# Helm workflow is pinned so a migration commit cannot patch live images.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
