@@ -34,9 +34,18 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
           docker build --build-arg REVISION="$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$tag" app
           docker run -d --name demo --read-only --user 1000780000:0 -p 127.0.0.1:8080:8080 "$tag"
-          trap 'docker rm -f demo' EXIT
-          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz | grep -q '"ok"'
-          curl -fsS http://127.0.0.1:8080/ | grep -q "$GITHUB_SHA"
+          trap '
+            if (( $? != 0 )); then
+              docker logs demo || true
+            fi
+            docker rm -f demo
+          ' EXIT
+          health_file="$RUNNER_TEMP/fleet-api-health.json"
+          curl -fsS --retry 8 --retry-all-errors --retry-delay 1 --max-time 3 \
+            --output "$health_file" http://127.0.0.1:8080/healthz
+          grep -Fq '"ok"' "$health_file"
+          root_response=$(curl -fsS --max-time 3 http://127.0.0.1:8080/)
+          grep -Fq "$GITHUB_SHA" <<< "$root_response"
       - name: Push and record the exact image
         id: push
         env:
