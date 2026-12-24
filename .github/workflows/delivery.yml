@@ -60,16 +60,19 @@ jobs:
           printf 'change_cause=%s - %.7s\n' "$(git log -1 --format=%s "$GITHUB_SHA")" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$image\`" >> "$GITHUB_STEP_SUMMARY"
-  deploy:
+  deploy_dev:
+    name: Deploy and verify DEV
     needs: publish
-    if: vars.OCP_SERVER != '' && vars.OCP_NAMESPACE != ''
-    concurrency: fleet-sandbox
+    environment: dev
+    concurrency: fleet-sandbox-dev
     runs-on: ubuntu-24.04
     permissions: {}
     timeout-minutes: 6
-    steps:
-      - name: Update fleet-api and verify the rollout
+    steps: &release_steps
+      - name: Update the API image and verify the rollout
+        shell: bash
         env:
+          APP: ${{ vars.OCP_DEPLOYMENT }}
           SERVER: ${{ vars.OCP_SERVER }}
           NS: ${{ vars.OCP_NAMESPACE }}
           TOKEN: ${{ secrets.OCP_TOKEN }}
@@ -77,15 +80,21 @@ jobs:
           CHANGE_CAUSE: ${{ needs.publish.outputs.change_cause }}
         run: |
           : "${TOKEN:?Set the OCP_TOKEN repository secret}"
-          [[ "$SERVER" == https://* ]]
+          : "${NS:?Missing OCP_NAMESPACE}" "${APP:?Missing OCP_DEPLOYMENT}"
+          [[ "$SERVER" == https://* && "$IMAGE" =~ ^ghcr.io/.+@sha256:[0-9a-f]{64}$ ]]
+          case "$GITHUB_JOB:$APP" in
+            deploy_dev:fleet-api|deploy_prod:fleet-api-prod) ;;
+            *) echo "::error::Unexpected deployment for $GITHUB_JOB"; exit 1 ;;
+          esac
+          CHANGE_CAUSE="$CHANGE_CAUSE | $GITHUB_JOB run #$GITHUB_RUN_NUMBER"
           k() { kubectl --server="$SERVER" --token="$TOKEN" --namespace="$NS" --request-timeout=15s "$@"; }
           patch=$(jq -cn --arg image "$IMAGE" --arg cause "$CHANGE_CAUSE" '{
             metadata: {annotations: {"kubernetes.io/change-cause": $cause}},
             spec: {template: {spec: {containers: [{name: "api", image: $image}]}}}
           }')
-          k patch deployment/fleet-api --type=strategic --patch "$patch"
+          k patch "deployment/$APP" --type=strategic --patch "$patch"
           for i in {1..36}; do
-            state=$(k get deployment fleet-api -o json)
+            state=$(k get deployment "$APP" -o json)
             if jq -e --arg image "$IMAGE" '
               .spec.template.spec.containers[0].image == $image and
               .status.observedGeneration >= .metadata.generation and
@@ -97,5 +106,34 @@ jobs:
             fi
             sleep 5
           done
-          echo "Check oc describe deployment fleet-api and oc get events"
+          echo "::error::Rollout timed out for $NS/$APP"
           exit 1
+      - name: Check route health and exact Git revision
+        shell: bash
+        env:
+          URL: ${{ vars.OCP_URL }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          [[ "$URL" == https://* ]]
+          base=${URL%/}
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 4 "$base/healthz" | jq -e '.status == "ok"' >/dev/null &&
+               curl -fsS --max-time 4 "$base/" | jq -e --arg rev "$GITHUB_SHA" '.revision == $rev' >/dev/null; then
+              printf '### %s verified\n%s\n\n`%s`\n\nCommit `%s`\n' "$GITHUB_JOB" "$base" "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::Route failed health or revision check: $base"
+          exit 1
+
+  deploy_prod:
+    name: Promote and verify PROD
+    needs: [publish, deploy_dev]
+    environment: prod
+    concurrency: fleet-sandbox-prod
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 6
+    steps: *release_steps
+
