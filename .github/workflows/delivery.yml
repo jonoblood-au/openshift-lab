@@ -5,137 +5,18 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
-jobs:
-  test:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - run: python3 -m py_compile app/server.py
-  publish:
-    needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.push.outputs.image }}
-      change_cause: ${{ steps.push.outputs.change_cause }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Build and smoke-test the release container
-        run: |
-          tag="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          docker build --build-arg REVISION="$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$tag" app
-          docker run -d --name demo --read-only --user 1000780000:0 -p 127.0.0.1:8080:8080 "$tag"
-          trap '
-            if (( $? != 0 )); then
-              docker logs demo || true
-            fi
-            docker rm -f demo
-          ' EXIT
-          health_file="$RUNNER_TEMP/fleet-api-health.json"
-          curl -fsS --retry 8 --retry-all-errors --retry-delay 1 --max-time 3 \
-            --output "$health_file" http://127.0.0.1:8080/healthz
-          grep -Fq '"ok"' "$health_file"
-          root_response=$(curl -fsS --max-time 3 http://127.0.0.1:8080/)
-          grep -Fq "$GITHUB_SHA" <<< "$root_response"
-      - name: Push and record the exact image
-        id: push
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$TAG"
-          image=$(docker image inspect "$TAG" --format '{{index .RepoDigests 0}}')
-          [[ "$image" == ghcr.io/*@sha256:* ]]
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          printf 'change_cause=%s - %.7s\n' "$(git log -1 --format=%s "$GITHUB_SHA")" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
-          echo "\`$image\`" >> "$GITHUB_STEP_SUMMARY"
-  deploy_dev:
-    name: Deploy and verify DEV
-    needs: publish
-    environment: dev
-    concurrency: fleet-sandbox-dev
-    runs-on: ubuntu-24.04
-    permissions: {}
-    timeout-minutes: 6
-    steps: &release_steps
-      - name: Update the API image and verify the rollout
-        shell: bash
-        env:
-          APP: ${{ vars.OCP_DEPLOYMENT }}
-          SERVER: ${{ vars.OCP_SERVER }}
-          NS: ${{ vars.OCP_NAMESPACE }}
-          TOKEN: ${{ secrets.OCP_TOKEN }}
-          IMAGE: ${{ needs.publish.outputs.image }}
-          CHANGE_CAUSE: ${{ needs.publish.outputs.change_cause }}
-        run: |
-          : "${TOKEN:?Set the OCP_TOKEN repository secret}"
-          : "${NS:?Missing OCP_NAMESPACE}" "${APP:?Missing OCP_DEPLOYMENT}"
-          [[ "$SERVER" == https://* && "$IMAGE" =~ ^ghcr.io/.+@sha256:[0-9a-f]{64}$ ]]
-          case "$GITHUB_JOB:$APP" in
-            deploy_dev:fleet-api) fleet_env=Dev ;;
-            deploy_prod:fleet-api-prod) fleet_env=Prod ;;
-            *) echo "::error::Unexpected deployment for $GITHUB_JOB"; exit 1 ;;
-          esac
-          echo "FLEET_ENV=$fleet_env" >> "$GITHUB_ENV"
-          CHANGE_CAUSE="$CHANGE_CAUSE | $GITHUB_JOB run #$GITHUB_RUN_NUMBER"
-          k() { kubectl --server="$SERVER" --token="$TOKEN" --namespace="$NS" --request-timeout=15s "$@"; }
-          patch=$(jq -cn --arg image "$IMAGE" --arg cause "$CHANGE_CAUSE" --arg envName "$fleet_env" '{
-            metadata: {annotations: {"kubernetes.io/change-cause": $cause}},
-            spec: {template: {spec: {containers: [{name: "api", image: $image, env: [{name: "FLEET_ENV", value: $envName}]}]}}}
-          }')
-          k patch "deployment/$APP" --type=strategic --patch "$patch"
-          for i in {1..36}; do
-            state=$(k get deployment "$APP" -o json)
-            if jq -e --arg image "$IMAGE" '
-              .spec.template.spec.containers[0].image == $image and
-              .status.observedGeneration >= .metadata.generation and
-              .spec.replicas == 1 and .status.replicas == 1 and
-              .status.updatedReplicas == 1 and .status.availableReplicas == 1
-            ' <<< "$state" >/dev/null; then
-              echo "Ready: $IMAGE"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::Rollout timed out for $NS/$APP"
-          exit 1
-      - name: Check route health and exact Git revision
-        shell: bash
-        env:
-          URL: ${{ vars.OCP_URL }}
-          IMAGE: ${{ needs.publish.outputs.image }}
-        run: |
-          [[ "$URL" == https://* ]]
-          base=${URL%/}
-          for attempt in {1..12}; do
-            if curl -fsS --max-time 4 "$base/healthz" | jq -e '.status == "ok"' >/dev/null &&
-               curl -fsS --max-time 4 "$base/" | jq -e --arg rev "$GITHUB_SHA" --arg suffix " ($FLEET_ENV)" '.revision == $rev and (.message | endswith($suffix))' >/dev/null; then
-              printf '### %s verified\n%s\n\n`%s`\n\nCommit `%s`\n' "$GITHUB_JOB" "$base" "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            sleep 3
-          done
-          echo "::error::Route failed health or revision check: $base"
-          exit 1
+  packages: write
 
-  deploy_prod:
-    name: Promote and verify PROD
-    needs: [publish, deploy_dev]
-    environment: prod
-    concurrency: fleet-sandbox-prod
-    runs-on: ubuntu-24.04
-    permissions: {}
-    timeout-minutes: 6
-    steps: *release_steps
+jobs:
+  delivery:
+    uses: jonoblood-au/platform-workflows/.github/workflows/container-delivery.yml@52e2406bc2573916496f2c196915bdbf17b0dee6 # v1.0.0
+    with:
+      app_directory: app
+      dev_deployment: fleet-api
+      prod_deployment: fleet-api-prod
+    secrets:
+      OCP_TOKEN: ${{ secrets.OCP_TOKEN }}
 
