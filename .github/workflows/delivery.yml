@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   delivery:
-    uses: jonoblood-au/platform-workflows/.github/workflows/container-delivery.yml@52e2406bc2573916496f2c196915bdbf17b0dee6 # v1.0.0
+    uses: jonoblood-au/platform-workflows/.github/workflows/container-delivery.yml@48c14f60d1b19e2bc1e1878ba61dd27db2bf31ab # v1.1.0
     with:
       app_directory: app
       dev_deployment: fleet-api
