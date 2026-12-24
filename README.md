@@ -51,6 +51,49 @@ Each GitHub environment owns its own short-lived `OCP_TOKEN` secret and four var
 - [DEV Helm permissions](platform/helm-access-dev.yaml) and [PROD Helm permissions](platform/helm-access-prod.yaml) cover the named Service, Route and release records. Review access before revision 6. Rollbacks also consume revisions.
 - Both identities can list and create ConfigMaps throughout the shared namespace. Each can see the other release's data and create future record names. Use separate namespaces for isolation.
 
+## DEV rollback and recovery · 24 December 2026
+
+Both environments finished on Fleet v8 at Git commit `40b7889` with the same image digest. Helm tracks history separately for each release, so the revision numbers differ.
+
+| Checkpoint | DEV (`fleet-api`) | PROD (`fleet-api-prod`) |
+|---|---|---|
+| Before the exercise | v8 · revision 2 | v8 · revision 2 |
+| Restore DEV from revision 1 | v7 · revision 3 | v8 · revision 2 |
+| Recover DEV from revision 2 | v8 · revision 4 | v8 · revision 2 |
+
+Each rollback copied a saved release into a new revision. The original images were reused without a rebuild. Both routes passed health, environment and Git revision checks at each step. For v7 the expected commit was `2811e96`. For v8 it was `40b7889`.
+
+### Inspect saved versions without changing the cluster
+
+```fish
+set -gx HELM_DRIVER configmap
+set ns jono-blood-dev
+helm history fleet-api -n $ns
+for rev in 1 2 3 4
+    helm get values fleet-api -n $ns --revision $rev -o json | jq -r --arg rev "$rev" '[$rev, .image.digest, .changeCause] | @tsv'
+end
+```
+
+### Commands used for this exercise
+
+These are historical DEV commands. **Do not replay the pair with the current permissions.** DEV is at revision 4 and the lab deployer can update records only through revision 5. Review the RBAC rules and the workflow revision guard before another two-step exercise.
+
+We checked for active deliveries and reviewed the saved values before each change. The first two commands previewed and restored v7.
+
+```fish
+helm rollback fleet-api 1 -n $ns --server-side=false --dry-run=server --timeout 180s
+helm rollback fleet-api 1 -n $ns --server-side=false --wait --timeout 180s
+```
+
+After verifying DEV served v7 and PROD still served v8, we used the saved v8 revision to recover DEV.
+
+```fish
+helm rollback fleet-api 2 -n $ns --server-side=false --dry-run=server --timeout 180s
+helm rollback fleet-api 2 -n $ns --server-side=false --wait --timeout 180s
+```
+
+The number after `fleet-api` selects a saved revision. The server preview leaves history unchanged. The live command waits up to three minutes for readiness. Use the inspection commands above to verify the live Route, image digest and revision after each change. Keep PROD changes behind GitHub approval.
+
 ## Recovery and historical files
 
 Use Helm history to investigate a failed release. Check the target revision and digest before a controlled rollback. Keep PROD changes behind reviewer approval. Direct image patches or `oc rollout undo` leave Helm history out of sync.
