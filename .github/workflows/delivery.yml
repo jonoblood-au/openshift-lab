@@ -83,14 +83,16 @@ jobs:
           : "${NS:?Missing OCP_NAMESPACE}" "${APP:?Missing OCP_DEPLOYMENT}"
           [[ "$SERVER" == https://* && "$IMAGE" =~ ^ghcr.io/.+@sha256:[0-9a-f]{64}$ ]]
           case "$GITHUB_JOB:$APP" in
-            deploy_dev:fleet-api|deploy_prod:fleet-api-prod) ;;
+            deploy_dev:fleet-api) fleet_env=Dev ;;
+            deploy_prod:fleet-api-prod) fleet_env=Prod ;;
             *) echo "::error::Unexpected deployment for $GITHUB_JOB"; exit 1 ;;
           esac
+          echo "FLEET_ENV=$fleet_env" >> "$GITHUB_ENV"
           CHANGE_CAUSE="$CHANGE_CAUSE | $GITHUB_JOB run #$GITHUB_RUN_NUMBER"
           k() { kubectl --server="$SERVER" --token="$TOKEN" --namespace="$NS" --request-timeout=15s "$@"; }
-          patch=$(jq -cn --arg image "$IMAGE" --arg cause "$CHANGE_CAUSE" '{
+          patch=$(jq -cn --arg image "$IMAGE" --arg cause "$CHANGE_CAUSE" --arg envName "$fleet_env" '{
             metadata: {annotations: {"kubernetes.io/change-cause": $cause}},
-            spec: {template: {spec: {containers: [{name: "api", image: $image}]}}}
+            spec: {template: {spec: {containers: [{name: "api", image: $image, env: [{name: "FLEET_ENV", value: $envName}]}]}}}
           }')
           k patch "deployment/$APP" --type=strategic --patch "$patch"
           for i in {1..36}; do
@@ -118,7 +120,7 @@ jobs:
           base=${URL%/}
           for attempt in {1..12}; do
             if curl -fsS --max-time 4 "$base/healthz" | jq -e '.status == "ok"' >/dev/null &&
-               curl -fsS --max-time 4 "$base/" | jq -e --arg rev "$GITHUB_SHA" '.revision == $rev' >/dev/null; then
+               curl -fsS --max-time 4 "$base/" | jq -e --arg rev "$GITHUB_SHA" --arg suffix " ($FLEET_ENV)" '.revision == $rev and (.message | endswith($suffix))' >/dev/null; then
               printf '### %s verified\n%s\n\n`%s`\n\nCommit `%s`\n' "$GITHUB_JOB" "$base" "$IMAGE" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
