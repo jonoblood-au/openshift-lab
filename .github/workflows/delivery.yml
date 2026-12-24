@@ -1,9 +1,10 @@
-name: Fleet validation during Helm migration
-# The v1 workflow publishes only on main. Keep it PR-only until the
-# Helm workflow is pinned so a migration commit cannot patch live images.
+name: Fleet Helm delivery
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   delivery:
-    uses: jonoblood-au/platform-workflows/.github/workflows/container-delivery.yml@48c14f60d1b19e2bc1e1878ba61dd27db2bf31ab # v1.1.0
+    uses: jonoblood-au/platform-workflows/.github/workflows/helm-delivery.yml@9ebfa916413b07fe1fe3381165b37aed382f2a8a # v2.0.0
     with:
       app_directory: app
       dev_deployment: fleet-api
