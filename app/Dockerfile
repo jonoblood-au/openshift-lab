@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+ARG REVISION=local
+ENV REVISION=$REVISION PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY --chmod=0444 server.py /opt/server.py
+USER 10001
+EXPOSE 8080
+CMD ["python", "/opt/server.py"]

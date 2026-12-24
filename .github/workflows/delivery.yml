@@ -1,0 +1,85 @@
+name: Fleet delivery
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m py_compile app/server.py
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the release container
+        run: |
+          tag="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          docker build --build-arg REVISION="$GITHUB_SHA" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$tag" app
+          docker run -d --name demo --read-only --user 1000780000:0 -p 127.0.0.1:8080:8080 "$tag"
+          trap 'docker rm -f demo' EXIT
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz | grep -q '"ok"'
+          curl -fsS http://127.0.0.1:8080/ | grep -q "$GITHUB_SHA"
+      - name: Push and record the exact image
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG"
+          image=$(docker image inspect "$TAG" --format '{{index .RepoDigests 0}}')
+          [[ "$image" == ghcr.io/*@sha256:* ]]
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$image\`" >> "$GITHUB_STEP_SUMMARY"
+  deploy:
+    needs: publish
+    if: vars.OCP_SERVER != '' && vars.OCP_NAMESPACE != ''
+    concurrency: fleet-sandbox
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 6
+    steps:
+      - name: Update fleet-api and verify the rollout
+        env:
+          SERVER: ${{ vars.OCP_SERVER }}
+          NS: ${{ vars.OCP_NAMESPACE }}
+          TOKEN: ${{ secrets.OCP_TOKEN }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+        run: |
+          : "${TOKEN:?Set the OCP_TOKEN repository secret}"
+          [[ "$SERVER" == https://* ]]
+          k() { kubectl --server="$SERVER" --token="$TOKEN" --namespace="$NS" --request-timeout=15s "$@"; }
+          k set image deployment/fleet-api api="$IMAGE"
+          for i in {1..36}; do
+            state=$(k get deployment fleet-api -o json)
+            if jq -e --arg image "$IMAGE" '
+              .spec.template.spec.containers[0].image == $image and
+              .status.observedGeneration >= .metadata.generation and
+              .spec.replicas == 1 and .status.replicas == 1 and
+              .status.updatedReplicas == 1 and .status.availableReplicas == 1
+            ' <<< "$state" >/dev/null; then
+              echo "Ready: $IMAGE"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Check oc describe deployment fleet-api and oc get events"
+          exit 1
