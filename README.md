@@ -82,13 +82,15 @@ On your computer change Hello from Fleet v1 to Hello from Fleet v2 in app/server
     git commit -m "Release Fleet v2"
     git push
 
-In the OpenShift terminal check the release and exercise rollback after the new rollout finishes.
+Each automated release records the commit subject and seven-character SHA in rollout history, for example `Release Fleet v2 - 10796b7`. In the OpenShift terminal check the release and exercise rollback after the new rollout finishes.
 
     oc rollout history deployment/fleet-api
     oc get pods -l app=fleet-api
     curl -fsS "https://$(oc get route fleet-api -o jsonpath='{.spec.host}')/"
     oc rollout undo deployment/fleet-api
     oc rollout status deployment/fleet-api --timeout=180s
+    oc annotate deployment/fleet-api kubernetes.io/change-cause="Rollback to Fleet v1" --overwrite
+    oc rollout history deployment/fleet-api
     curl -fsS "https://$(oc get route fleet-api -o jsonpath='{.spec.host}')/"
 
 Expect v2 then v1. Undo changes live state only. Revert the source change in Git to keep v1 on the next release. For a promotion exercise, redeploy an existing digest without rebuilding.

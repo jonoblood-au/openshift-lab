@@ -24,6 +24,7 @@ jobs:
       packages: write
     outputs:
       image: ${{ steps.push.outputs.image }}
+      change_cause: ${{ steps.push.outputs.change_cause }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -56,6 +57,7 @@ jobs:
           image=$(docker image inspect "$TAG" --format '{{index .RepoDigests 0}}')
           [[ "$image" == ghcr.io/*@sha256:* ]]
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          printf 'change_cause=%s - %.7s\n' "$(git log -1 --format=%s "$GITHUB_SHA")" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "### Published image" >> "$GITHUB_STEP_SUMMARY"
           echo "\`$image\`" >> "$GITHUB_STEP_SUMMARY"
   deploy:
@@ -72,11 +74,16 @@ jobs:
           NS: ${{ vars.OCP_NAMESPACE }}
           TOKEN: ${{ secrets.OCP_TOKEN }}
           IMAGE: ${{ needs.publish.outputs.image }}
+          CHANGE_CAUSE: ${{ needs.publish.outputs.change_cause }}
         run: |
           : "${TOKEN:?Set the OCP_TOKEN repository secret}"
           [[ "$SERVER" == https://* ]]
           k() { kubectl --server="$SERVER" --token="$TOKEN" --namespace="$NS" --request-timeout=15s "$@"; }
-          k set image deployment/fleet-api api="$IMAGE"
+          patch=$(jq -cn --arg image "$IMAGE" --arg cause "$CHANGE_CAUSE" '{
+            metadata: {annotations: {"kubernetes.io/change-cause": $cause}},
+            spec: {template: {spec: {containers: [{name: "api", image: $image}]}}}
+          }')
+          k patch deployment/fleet-api --type=strategic --patch "$patch"
           for i in {1..36}; do
             state=$(k get deployment fleet-api -o json)
             if jq -e --arg image "$IMAGE" '
